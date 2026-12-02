@@ -15,10 +15,21 @@ type HerdrTarget = {
   paneId: string;
 };
 
+function isChildSession(): boolean {
+  return (
+    Boolean(process.env.PI_FABRIC_PARENT_RUN?.trim()) ||
+    Number(process.env.PI_FABRIC_DEPTH) > 0 ||
+    process.env.PI_DELEGATE_CHILD === "1"
+  );
+}
+
 // Read the Herdr environment when reporting, never at module load: a shared
 // extension host can load this module once for several terminal windows and
 // scope process.env to the calling window.
 function currentTarget(): HerdrTarget | undefined {
+  if (isChildSession()) {
+    return undefined;
+  }
   const socketPath = process.env.HERDR_SOCKET_PATH;
   const paneId = process.env.HERDR_PANE_ID;
   if (process.env.HERDR_ENV !== "1" || !socketPath || !paneId) {
@@ -225,7 +236,7 @@ export default function (pi) {
   }
 
   pi.events.on("herdr:blocked", (data) => {
-    if (!rootSession) {
+    if (!rootSession || isChildSession()) {
       return;
     }
     if (!data?.active) {
@@ -243,7 +254,7 @@ export default function (pi) {
   });
 
   pi.events.on("herdr:busy", (data) => {
-    if (!rootSession) {
+    if (!rootSession || isChildSession()) {
       return;
     }
     busyCount = data?.active ? busyCount + 1 : Math.max(0, busyCount - 1);
@@ -254,7 +265,8 @@ export default function (pi) {
     const target = currentTarget();
     // TUI only: RPC/JSON/print modes are headless (no PTY herdr can display),
     // and RPC still reports hasUI=true, so mode is the reliable gate.
-    if (ctx?.mode !== "tui" || !target) {
+    if (ctx?.mode !== "tui" || isChildSession() || !target) {
+      rootSession = false;
       return;
     }
     rootSession = true;
@@ -266,7 +278,7 @@ export default function (pi) {
   });
 
   pi.on("agent_start", (_event, ctx) => {
-    if (!rootSession) {
+    if (!rootSession || ctx?.mode !== "tui" || isChildSession()) {
       return;
     }
     updateSessionRef(ctx);
@@ -276,7 +288,7 @@ export default function (pi) {
   });
 
   pi.on("agent_settled", (_event, ctx) => {
-    if (!rootSession || ctx?.isIdle?.() !== true) {
+    if (!rootSession || ctx?.mode !== "tui" || isChildSession() || ctx?.isIdle?.() !== true) {
       return;
     }
 
