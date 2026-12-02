@@ -1120,7 +1120,7 @@ impl TerminalState {
         let session_anchored = anchored_session_ref.is_some_and(|anchored| {
             session_ref
                 .as_ref()
-                .is_none_or(|incoming| incoming == anchored)
+                .is_some_and(|incoming| incoming == anchored)
         });
         let opencode_cross_talk = (source, agent_label) == ("herdr:opencode", "opencode")
             && process_present
@@ -1274,11 +1274,11 @@ impl TerminalState {
         if authority.source != source || authority.agent_label != agent_label {
             return false;
         }
-        authority
-            .session_ref
-            .as_ref()
-            .zip(session_ref.as_ref())
-            .is_some_and(|(current, incoming)| current != incoming)
+        authority.session_ref.as_ref().is_some_and(|current| {
+            session_ref
+                .as_ref()
+                .is_none_or(|incoming| current != incoming)
+        })
     }
 
     fn same_owner_full_lifecycle_hook_authority_session_ref(
@@ -2938,18 +2938,15 @@ mod tests {
     fn hook_authority_overrides_fallback_for_same_agent() {
         let mut terminal = test_terminal();
         terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
-        anchor_full_lifecycle_session(
-            &mut terminal,
-            Agent::Pi,
-            "herdr:pi",
-            "pi",
-            crate::agent_resume::AgentSessionRef::path(test_session_path("root.jsonl")).unwrap(),
-        );
-        terminal.set_hook_authority(
+        let root_ref =
+            crate::agent_resume::AgentSessionRef::path(test_session_path("root.jsonl")).unwrap();
+        anchor_full_lifecycle_session(&mut terminal, Agent::Pi, "herdr:pi", "pi", root_ref.clone());
+        terminal.set_hook_authority_with_session_ref(
             "herdr:pi".into(),
             "pi".into(),
             AgentState::Working,
             None,
+            Some(root_ref),
             None,
         );
 
@@ -2981,18 +2978,20 @@ mod tests {
     fn omp_hook_authority_overrides_detected_fallback() {
         let mut terminal = test_terminal();
         terminal.set_detected_state(Some(Agent::Omp), AgentState::Idle);
+        let omp_ref = crate::agent_resume::AgentSessionRef::id("omp-root").unwrap();
         anchor_full_lifecycle_session(
             &mut terminal,
             Agent::Omp,
             "herdr:omp",
             "omp",
-            crate::agent_resume::AgentSessionRef::id("omp-root").unwrap(),
+            omp_ref.clone(),
         );
-        terminal.set_hook_authority(
+        terminal.set_hook_authority_with_session_ref(
             "herdr:omp".into(),
             "omp".into(),
             AgentState::Working,
             None,
+            Some(omp_ref),
             None,
         );
 
@@ -3983,23 +3982,35 @@ mod tests {
         assert!(fresh_without_session.is_none());
         assert!(terminal.hook_authority.is_none());
 
+        let fresh_ref = crate::agent_resume::AgentSessionRef::path(test_session_path(
+            "fresh-after-nosession-process-exit.jsonl",
+        ));
         terminal
             .set_agent_session_ref_for_session_start(
                 "herdr:pi".into(),
                 "pi".into(),
-                crate::agent_resume::AgentSessionRef::path(test_session_path(
-                    "fresh-after-nosession-process-exit.jsonl",
-                )),
+                fresh_ref.clone(),
                 Some(600),
                 Some("startup".into()),
             )
             .expect("fresh root session should claim the process generation");
-        let child_update = terminal.set_hook_authority_at(
+        let missing_ref_update = terminal.set_hook_authority_at(
             "herdr:pi".into(),
             "pi".into(),
             AgentState::Working,
             None,
             None,
+            Some(601),
+            now + Duration::from_millis(6),
+        );
+        assert!(missing_ref_update.is_none());
+
+        let child_update = terminal.set_hook_authority_at(
+            "herdr:pi".into(),
+            "pi".into(),
+            AgentState::Working,
+            None,
+            fresh_ref,
             Some(601),
             now + Duration::from_millis(6),
         );
@@ -4145,18 +4156,15 @@ mod tests {
     fn visible_blocker_does_not_override_full_lifecycle_hook_authority() {
         let mut terminal = test_terminal();
         terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
-        anchor_full_lifecycle_session(
-            &mut terminal,
-            Agent::Pi,
-            "herdr:pi",
-            "pi",
-            crate::agent_resume::AgentSessionRef::path(test_session_path("root.jsonl")).unwrap(),
-        );
-        terminal.set_hook_authority(
+        let root_ref =
+            crate::agent_resume::AgentSessionRef::path(test_session_path("root.jsonl")).unwrap();
+        anchor_full_lifecycle_session(&mut terminal, Agent::Pi, "herdr:pi", "pi", root_ref.clone());
+        terminal.set_hook_authority_with_session_ref(
             "herdr:pi".into(),
             "pi".into(),
             AgentState::Working,
             None,
+            Some(root_ref),
             None,
         );
 
@@ -4280,19 +4288,20 @@ mod tests {
         let now = Instant::now();
         let mut terminal = test_terminal();
         terminal.set_detected_state(Some(Agent::OpenCode), AgentState::Working);
+        let opencode_ref = crate::agent_resume::AgentSessionRef::id("opencode-root").unwrap();
         anchor_full_lifecycle_session(
             &mut terminal,
             Agent::OpenCode,
             "herdr:opencode",
             "opencode",
-            crate::agent_resume::AgentSessionRef::id("opencode-root").unwrap(),
+            opencode_ref.clone(),
         );
         terminal.set_hook_authority_at(
             "herdr:opencode".into(),
             "opencode".into(),
             AgentState::Working,
             None,
-            None,
+            Some(opencode_ref),
             None,
             now,
         );
@@ -4345,19 +4354,20 @@ mod tests {
         let now = Instant::now();
         let mut terminal = test_terminal();
         terminal.set_detected_state(Some(Agent::Kimi), AgentState::Idle);
+        let kimi_ref = crate::agent_resume::AgentSessionRef::id("kimi-root").unwrap();
         anchor_full_lifecycle_session(
             &mut terminal,
             Agent::Kimi,
             "herdr:kimi",
             "kimi",
-            crate::agent_resume::AgentSessionRef::id("kimi-root").unwrap(),
+            kimi_ref.clone(),
         );
         terminal.set_hook_authority_at(
             "herdr:kimi".into(),
             "kimi".into(),
             AgentState::Idle,
             None,
-            None,
+            Some(kimi_ref),
             None,
             now,
         );
@@ -4382,19 +4392,20 @@ mod tests {
         let now = Instant::now();
         let mut terminal = test_terminal();
         terminal.set_detected_state(Some(Agent::Kilo), AgentState::Idle);
+        let kilo_ref = crate::agent_resume::AgentSessionRef::id("kilo-root").unwrap();
         anchor_full_lifecycle_session(
             &mut terminal,
             Agent::Kilo,
             "herdr:kilo",
             "kilo",
-            crate::agent_resume::AgentSessionRef::id("kilo-root").unwrap(),
+            kilo_ref.clone(),
         );
         terminal.set_hook_authority_at(
             "herdr:kilo".into(),
             "kilo".into(),
             AgentState::Idle,
             None,
-            None,
+            Some(kilo_ref),
             None,
             now,
         );
@@ -4597,19 +4608,15 @@ mod tests {
         let now = Instant::now();
         let mut terminal = test_terminal();
         terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
-        anchor_full_lifecycle_session(
-            &mut terminal,
-            Agent::Pi,
-            "herdr:pi",
-            "pi",
-            crate::agent_resume::AgentSessionRef::path(test_session_path("root.jsonl")).unwrap(),
-        );
+        let root_ref =
+            crate::agent_resume::AgentSessionRef::path(test_session_path("root.jsonl")).unwrap();
+        anchor_full_lifecycle_session(&mut terminal, Agent::Pi, "herdr:pi", "pi", root_ref.clone());
         terminal.set_hook_authority_at(
             "herdr:pi".into(),
             "pi".into(),
             AgentState::Working,
             None,
-            None,
+            Some(root_ref),
             None,
             now,
         );
@@ -4917,26 +4924,24 @@ mod tests {
     fn stale_hook_report_sequence_is_ignored_for_same_source() {
         let mut terminal = test_terminal();
         terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
-        anchor_full_lifecycle_session(
-            &mut terminal,
-            Agent::Pi,
-            "herdr:pi",
-            "pi",
-            crate::agent_resume::AgentSessionRef::path(test_session_path("root.jsonl")).unwrap(),
-        );
-        terminal.set_hook_authority(
+        let root_ref =
+            crate::agent_resume::AgentSessionRef::path(test_session_path("root.jsonl")).unwrap();
+        anchor_full_lifecycle_session(&mut terminal, Agent::Pi, "herdr:pi", "pi", root_ref.clone());
+        terminal.set_hook_authority_with_session_ref(
             "herdr:pi".into(),
             "pi".into(),
             AgentState::Working,
             None,
+            Some(root_ref.clone()),
             Some(20),
         );
 
-        let change = terminal.set_hook_authority(
+        let change = terminal.set_hook_authority_with_session_ref(
             "herdr:pi".into(),
             "pi".into(),
             AgentState::Idle,
             None,
+            Some(root_ref),
             Some(19),
         );
 
@@ -5026,44 +5031,248 @@ mod tests {
     }
 
     #[test]
-    fn accepted_hook_report_without_session_ref_clears_previous_ref() {
+    fn anchored_full_lifecycle_hook_rejects_report_without_session_ref() {
         let mut terminal = test_terminal();
         let session_path = test_session_path("pi.jsonl");
+        let expected_ref = crate::agent_resume::AgentSessionRef::path(session_path.clone());
         anchor_full_lifecycle_session(
             &mut terminal,
             Agent::Pi,
             "herdr:pi",
             "pi",
-            crate::agent_resume::AgentSessionRef::path(session_path.clone()).unwrap(),
+            expected_ref.clone().unwrap(),
         );
         terminal.set_hook_authority_with_session_ref(
             "herdr:pi".into(),
             "pi".into(),
             AgentState::Working,
             None,
-            crate::agent_resume::AgentSessionRef::path(session_path),
+            expected_ref.clone(),
             Some(20),
         );
 
-        let mutation = terminal
+        let mutation = terminal.set_hook_authority_with_session_ref(
+            "herdr:pi".into(),
+            "pi".into(),
+            AgentState::Idle,
+            None,
+            None,
+            Some(21),
+        );
+
+        assert!(mutation.is_none());
+        assert_eq!(terminal.state, AgentState::Working);
+        assert_eq!(
+            terminal
+                .hook_authority
+                .as_ref()
+                .and_then(|authority| authority.session_ref.as_ref()),
+            expected_ref.as_ref()
+        );
+        assert_eq!(terminal.hook_report_sequences.get("herdr:pi"), Some(&20));
+    }
+
+    #[test]
+    fn persisted_full_lifecycle_session_rejects_hook_report_without_session_ref() {
+        let mut terminal = test_terminal();
+        let session_path = test_session_path("persisted-pi.jsonl");
+        let expected_ref = crate::agent_resume::AgentSessionRef::path(session_path);
+        terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
+        terminal
+            .set_agent_session_ref_for_session_start(
+                "herdr:pi".into(),
+                "pi".into(),
+                expected_ref.clone(),
+                Some(10),
+                Some("startup".into()),
+            )
+            .expect("session start should anchor");
+        assert!(terminal.hook_authority.is_none());
+        assert!(terminal.persisted_agent_session.is_some());
+
+        let rejected = terminal.set_hook_authority_with_session_ref(
+            "herdr:pi".into(),
+            "pi".into(),
+            AgentState::Working,
+            None,
+            None,
+            Some(11),
+        );
+
+        assert!(rejected.is_none());
+        assert!(terminal.hook_authority.is_none());
+        assert!(terminal.persisted_agent_session.is_some());
+        assert_eq!(terminal.hook_report_sequences.get("herdr:pi"), Some(&10));
+
+        let accepted = terminal.set_hook_authority_with_session_ref(
+            "herdr:pi".into(),
+            "pi".into(),
+            AgentState::Working,
+            None,
+            expected_ref,
+            Some(12),
+        );
+
+        assert!(accepted.is_some());
+        assert_eq!(terminal.state, AgentState::Working);
+    }
+
+    #[test]
+    fn full_lifecycle_session_allows_matching_replacement_and_non_lifecycle_sessionless_reports() {
+        let mut terminal = test_terminal();
+        let old_path = test_session_path("old-pi.jsonl");
+        let new_path = test_session_path("new-pi.jsonl");
+        let old_ref = crate::agent_resume::AgentSessionRef::path(old_path);
+        let new_ref = crate::agent_resume::AgentSessionRef::path(new_path);
+
+        anchor_full_lifecycle_session(
+            &mut terminal,
+            Agent::Pi,
+            "herdr:pi",
+            "pi",
+            old_ref.clone().unwrap(),
+        );
+        terminal
+            .set_hook_authority_with_session_ref(
+                "herdr:pi".into(),
+                "pi".into(),
+                AgentState::Working,
+                None,
+                old_ref.clone(),
+                Some(20),
+            )
+            .expect("matching ref should set working");
+        terminal
+            .set_hook_authority_with_session_ref(
+                "herdr:pi".into(),
+                "pi".into(),
+                AgentState::Idle,
+                None,
+                old_ref.clone(),
+                Some(21),
+            )
+            .expect("matching ref should transition to idle");
+        assert_eq!(terminal.state, AgentState::Idle);
+
+        terminal
+            .set_agent_session_ref_for_session_start(
+                "herdr:pi".into(),
+                "pi".into(),
+                new_ref.clone(),
+                Some(22),
+                Some("new".into()),
+            )
+            .expect("session start should replace anchored session");
+
+        assert!(terminal
+            .set_hook_authority_with_session_ref(
+                "herdr:pi".into(),
+                "pi".into(),
+                AgentState::Working,
+                None,
+                old_ref,
+                Some(23),
+            )
+            .is_none());
+        assert!(terminal
             .set_hook_authority_with_session_ref(
                 "herdr:pi".into(),
                 "pi".into(),
                 AgentState::Working,
                 None,
                 None,
-                Some(21),
+                Some(24),
             )
-            .expect("accepted report");
-
-        assert!(mutation.session_ref_changed);
-        assert!(mutation.effective_state_change.is_none());
-        assert!(terminal
-            .hook_authority
-            .as_ref()
-            .unwrap()
-            .session_ref
             .is_none());
+        terminal
+            .set_hook_authority_with_session_ref(
+                "herdr:pi".into(),
+                "pi".into(),
+                AgentState::Working,
+                None,
+                new_ref,
+                Some(25),
+            )
+            .expect("new session ref should update state");
+        assert_eq!(terminal.state, AgentState::Working);
+
+        let cleared = terminal
+            .clear_hook_authority_with_mutation(Some("herdr:pi"), Some(26))
+            .expect("explicit hook clear should clear anchor");
+        assert!(cleared.effective_state_change.is_some());
+        assert!(terminal.hook_authority.is_none());
+
+        terminal
+            .set_hook_authority_with_session_ref(
+                "custom:pi".into(),
+                "pi".into(),
+                AgentState::Working,
+                None,
+                None,
+                Some(1),
+            )
+            .expect("non-full-lifecycle custom:pi should allow sessionless report");
+        assert_eq!(terminal.state, AgentState::Working);
+
+        let mut claude_terminal = test_terminal();
+        claude_terminal.set_detected_state(Some(Agent::Claude), AgentState::Idle);
+        claude_terminal
+            .set_hook_authority_with_session_ref(
+                "herdr:claude".into(),
+                "claude".into(),
+                AgentState::Working,
+                None,
+                None,
+                Some(1),
+            )
+            .expect("non-full-lifecycle herdr:claude should allow sessionless report");
+        assert_eq!(claude_terminal.state, AgentState::Working);
+    }
+
+    #[test]
+    fn live_full_lifecycle_hook_authority_conflicts_with_session_treats_missing_ref_as_conflict() {
+        let mut terminal = test_terminal();
+        let current_ref =
+            crate::agent_resume::AgentSessionRef::path(test_session_path("current.jsonl"));
+        let other_ref =
+            crate::agent_resume::AgentSessionRef::path(test_session_path("other.jsonl"));
+
+        assert!(!terminal
+            .live_full_lifecycle_hook_authority_conflicts_with_session("herdr:pi", "pi", &None));
+
+        terminal.hook_authority = Some(HookAuthority {
+            source: "herdr:pi".into(),
+            agent_label: "pi".into(),
+            state: AgentState::Working,
+            message: None,
+            reported_at: Instant::now(),
+            session_ref: None,
+        });
+        assert!(!terminal
+            .live_full_lifecycle_hook_authority_conflicts_with_session("herdr:pi", "pi", &None));
+
+        terminal.hook_authority = Some(HookAuthority {
+            source: "herdr:pi".into(),
+            agent_label: "pi".into(),
+            state: AgentState::Working,
+            message: None,
+            reported_at: Instant::now(),
+            session_ref: current_ref.clone(),
+        });
+        assert!(terminal
+            .live_full_lifecycle_hook_authority_conflicts_with_session("herdr:pi", "pi", &None));
+        assert!(
+            !terminal.live_full_lifecycle_hook_authority_conflicts_with_session(
+                "herdr:pi",
+                "pi",
+                &current_ref
+            )
+        );
+        assert!(
+            terminal.live_full_lifecycle_hook_authority_conflicts_with_session(
+                "herdr:pi", "pi", &other_ref
+            )
+        );
     }
 
     #[test]
@@ -6654,26 +6863,24 @@ mod tests {
     fn unsequenced_hook_report_is_ignored_after_source_uses_sequence() {
         let mut terminal = test_terminal();
         terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
-        anchor_full_lifecycle_session(
-            &mut terminal,
-            Agent::Pi,
-            "herdr:pi",
-            "pi",
-            crate::agent_resume::AgentSessionRef::path(test_session_path("root.jsonl")).unwrap(),
-        );
-        terminal.set_hook_authority(
+        let root_ref =
+            crate::agent_resume::AgentSessionRef::path(test_session_path("root.jsonl")).unwrap();
+        anchor_full_lifecycle_session(&mut terminal, Agent::Pi, "herdr:pi", "pi", root_ref.clone());
+        terminal.set_hook_authority_with_session_ref(
             "herdr:pi".into(),
             "pi".into(),
             AgentState::Working,
             None,
+            Some(root_ref.clone()),
             Some(20),
         );
 
-        let change = terminal.set_hook_authority(
+        let change = terminal.set_hook_authority_with_session_ref(
             "herdr:pi".into(),
             "pi".into(),
             AgentState::Idle,
             None,
+            Some(root_ref),
             None,
         );
 
@@ -6685,18 +6892,15 @@ mod tests {
     fn stale_clear_all_sequence_is_checked_against_current_authority_source() {
         let mut terminal = test_terminal();
         terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
-        anchor_full_lifecycle_session(
-            &mut terminal,
-            Agent::Pi,
-            "herdr:pi",
-            "pi",
-            crate::agent_resume::AgentSessionRef::path(test_session_path("root.jsonl")).unwrap(),
-        );
-        terminal.set_hook_authority(
+        let root_ref =
+            crate::agent_resume::AgentSessionRef::path(test_session_path("root.jsonl")).unwrap();
+        anchor_full_lifecycle_session(&mut terminal, Agent::Pi, "herdr:pi", "pi", root_ref.clone());
+        terminal.set_hook_authority_with_session_ref(
             "herdr:pi".into(),
             "pi".into(),
             AgentState::Working,
             None,
+            Some(root_ref),
             Some(20),
         );
 
