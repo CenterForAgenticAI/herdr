@@ -13,6 +13,9 @@ const originalEnvironment = {
   HERDR_PANE_ID: process.env.HERDR_PANE_ID,
   HERDR_SOCKET_PATH: process.env.HERDR_SOCKET_PATH,
   OMPCODE: process.env.OMPCODE,
+  PI_DELEGATE_CHILD: process.env.PI_DELEGATE_CHILD,
+  PI_FABRIC_DEPTH: process.env.PI_FABRIC_DEPTH,
+  PI_FABRIC_PARENT_RUN: process.env.PI_FABRIC_PARENT_RUN,
 };
 
 let server: Server | undefined;
@@ -88,8 +91,11 @@ function createExtensionHarness() {
 }
 
 function configureIntegrationEnvironment(recordingSocketPath: string) {
-  // Tests may run inside an OMP shell; nested-session cases opt in explicitly.
+  // Tests may run inside an OMP or child-agent shell; nested cases opt in explicitly.
   delete process.env.OMPCODE;
+  delete process.env.PI_DELEGATE_CHILD;
+  delete process.env.PI_FABRIC_DEPTH;
+  delete process.env.PI_FABRIC_PARENT_RUN;
   process.env.HERDR_ENV = "1";
   process.env.HERDR_SOCKET_PATH = recordingSocketPath;
   process.env.HERDR_PANE_ID = "test:p1";
@@ -758,6 +764,176 @@ test("Pi retries working state after an unanswered socket attempt", async () => 
   expect(attemptedRequests.length).toBeGreaterThanOrEqual(2);
   expect(attemptedRequests[1]).toEqual(attemptedRequests[0]);
   expect(reportedWorking()).toBe(true);
+});
+
+for (const childCase of [
+  { name: "PI_FABRIC_PARENT_RUN", envVar: "PI_FABRIC_PARENT_RUN", value: "run-123" },
+  { name: "PI_FABRIC_DEPTH=1", envVar: "PI_FABRIC_DEPTH", value: "1" },
+  { name: "PI_FABRIC_DEPTH=2", envVar: "PI_FABRIC_DEPTH", value: "2" },
+  { name: "PI_DELEGATE_CHILD=1", envVar: "PI_DELEGATE_CHILD", value: "1" },
+] as const) {
+  test(`Pi suppresses reporting when child marker ${childCase.name} is set`, async () => {
+    const requests = await startRecordingServer(
+      `pi-child-${childCase.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+    );
+    process.env[childCase.envVar] = childCase.value;
+    const { eventHandlers, handlers, pi } = createExtensionHarness();
+    const { default: install } = await importFresh("./pi/herdr-agent-state.ts");
+    install(pi);
+
+    let idle = true;
+    const context = {
+      ...piContext(() => idle),
+      sessionManager: {
+        getSessionFile: () => "/tmp/pi-child.jsonl",
+        getSessionId: () => "pi-child",
+      },
+    };
+    await handlers.get("session_start")?.({ reason: "startup" }, context);
+    idle = false;
+    handlers.get("agent_start")?.({}, context);
+    eventHandlers.get("herdr:blocked")?.({ active: true, label: "approval" }, context);
+    eventHandlers.get("herdr:busy")?.({ active: true, label: "subagents" }, context);
+    idle = true;
+    handlers.get("agent_settled")?.({}, context);
+    await Bun.sleep(25);
+
+    expect(requests).toEqual([]);
+  });
+}
+
+for (const mode of ["rpc", "print", "json"] as const) {
+  test(`Pi ignores ${mode} mode sessions even when UI APIs are available`, async () => {
+    const requests = await startRecordingServer(`pi-mode-${mode}`);
+    const { eventHandlers, handlers, pi } = createExtensionHarness();
+    const { default: install } = await importFresh("./pi/herdr-agent-state.ts");
+    install(pi);
+
+    let idle = true;
+    const context = {
+      ...piContext(() => idle),
+      hasUI: true,
+      mode,
+      sessionManager: {
+        getSessionFile: () => `/tmp/pi-${mode}.jsonl`,
+        getSessionId: () => `pi-${mode}`,
+      },
+    };
+    await handlers.get("session_start")?.({ reason: "startup" }, context);
+    idle = false;
+    handlers.get("agent_start")?.({}, context);
+    eventHandlers.get("herdr:blocked")?.({ active: true, label: "approval" }, context);
+    eventHandlers.get("herdr:busy")?.({ active: true, label: "subagents" }, context);
+    idle = true;
+    handlers.get("agent_settled")?.({}, context);
+    await Bun.sleep(25);
+
+    expect(requests).toEqual([]);
+  });
+}
+
+test("Pi suppresses child windows at call time when windows share one loaded module", async () => {
+  const requests = await startRecordingServer("pi-shared-host-child");
+  process.env.HERDR_PANE_ID = "test:loader";
+  const { default: install } = await importFresh("./pi/herdr-agent-state.ts");
+
+  const parentWindow = {
+    paneId: "test:p1",
+    sessionPath: "/tmp/pi-parent.jsonl",
+    ...createExtensionHarness(),
+  };
+  const childWindow = {
+    paneId: "test:p1",
+    sessionPath: "/tmp/pi-child.jsonl",
+    ...createExtensionHarness(),
+  };
+
+  const contextFor = (sessionPath: string, isIdle: () => boolean) => ({
+    ...piContext(isIdle),
+    sessionManager: {
+      getSessionFile: () => sessionPath,
+      getSessionId: () => undefined,
+    },
+  });
+
+  install(parentWindow.pi);
+  install(childWindow.pi);
+
+  process.env.HERDR_PANE_ID = parentWindow.paneId;
+  await parentWindow.handlers
+    .get("session_start")
+    ?.({ reason: "startup" }, contextFor(parentWindow.sessionPath, () => true));
+  await waitFor(() => requests.length === 2);
+
+  // Child window runs inside the same shared host with call-time child env markers.
+  process.env.HERDR_PANE_ID = childWindow.paneId;
+  process.env.PI_FABRIC_DEPTH = "1";
+  process.env.PI_FABRIC_PARENT_RUN = "run-1";
+  await childWindow.handlers
+    .get("session_start")
+    ?.({ reason: "startup" }, contextFor(childWindow.sessionPath, () => false));
+  childWindow.handlers
+    .get("agent_start")
+    ?.({}, contextFor(childWindow.sessionPath, () => false));
+  childWindow.eventHandlers.get("herdr:blocked")?.({ active: true, label: "approval" }, {});
+  childWindow.eventHandlers.get("herdr:busy")?.({ active: true, label: "subagents" }, {});
+  childWindow.handlers
+    .get("agent_settled")
+    ?.({}, contextFor(childWindow.sessionPath, () => true));
+  await Bun.sleep(25);
+  delete process.env.PI_FABRIC_DEPTH;
+  delete process.env.PI_FABRIC_PARENT_RUN;
+
+  // Even for an already-started session, mid-session child markers suppress outbound reports.
+  process.env.PI_DELEGATE_CHILD = "1";
+  parentWindow.handlers
+    .get("agent_start")
+    ?.({}, contextFor(parentWindow.sessionPath, () => false));
+  parentWindow.eventHandlers.get("herdr:blocked")?.({ active: true, label: "approval" }, {});
+  parentWindow.eventHandlers.get("herdr:busy")?.({ active: true, label: "subagents" }, {});
+  parentWindow.handlers
+    .get("agent_settled")
+    ?.({}, contextFor(parentWindow.sessionPath, () => true));
+  await Bun.sleep(25);
+  delete process.env.PI_DELEGATE_CHILD;
+
+  expect(requests.map(requestTarget)).toEqual([
+    ["pane.report_agent_session", "test:p1", "/tmp/pi-parent.jsonl", undefined],
+    ["pane.report_agent", "test:p1", "/tmp/pi-parent.jsonl", "idle"],
+  ]);
+});
+
+test("Pi preserves TUI reporting for zero depth, whitespace parent run, and cleared module-load child env", async () => {
+  const requests = await startRecordingServer("pi-child-boundaries");
+  // Stale child markers at module load must not poison later TUI sessions once cleared.
+  process.env.PI_FABRIC_DEPTH = "1";
+  process.env.PI_FABRIC_PARENT_RUN = "run-stale";
+  process.env.PI_DELEGATE_CHILD = "1";
+  const { default: install } = await importFresh("./pi/herdr-agent-state.ts");
+
+  delete process.env.PI_DELEGATE_CHILD;
+  process.env.PI_FABRIC_DEPTH = "0";
+  process.env.PI_FABRIC_PARENT_RUN = "   ";
+
+  const { handlers, pi } = createExtensionHarness();
+  install(pi);
+
+  await handlers.get("session_start")?.(
+    { reason: "startup" },
+    {
+      ...piContext(() => true),
+      sessionManager: {
+        getSessionFile: () => "/tmp/pi-parent-boundary.jsonl",
+        getSessionId: () => "pi-parent-boundary",
+      },
+    },
+  );
+  await waitFor(() => requests.length === 2);
+
+  expect(requests.map(requestTarget)).toEqual([
+    ["pane.report_agent_session", "test:p1", "/tmp/pi-parent-boundary.jsonl", undefined],
+    ["pane.report_agent", "test:p1", "/tmp/pi-parent-boundary.jsonl", "idle"],
+  ]);
 });
 
 function completionHandlers(handlers: Map<string, Handler>): string[] {
