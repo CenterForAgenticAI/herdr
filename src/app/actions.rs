@@ -3981,23 +3981,25 @@ mod tests {
             observed_at: std::time::Instant::now(),
         });
         let terminal = state.terminals.get_mut(&terminal_id).unwrap();
+        let release_session_ref = crate::agent_resume::AgentSessionRef::path(
+            std::env::current_dir()
+                .unwrap()
+                .join("release-session.jsonl")
+                .display()
+                .to_string(),
+        )
+        .unwrap();
         terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
             source: "herdr:pi".into(),
             agent: "pi".into(),
-            session_ref: crate::agent_resume::AgentSessionRef::path(
-                std::env::current_dir()
-                    .unwrap()
-                    .join("release-session.jsonl")
-                    .display()
-                    .to_string(),
-            )
-            .unwrap(),
+            session_ref: release_session_ref.clone(),
         });
-        terminal.set_hook_authority(
+        terminal.set_hook_authority_with_session_ref(
             "herdr:pi".into(),
             "pi".into(),
             AgentState::Working,
             None,
+            Some(release_session_ref),
             Some(1),
         );
         terminal.set_agent_name("reviewer".into());
