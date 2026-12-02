@@ -426,6 +426,75 @@ test("Pi reports working when background work starts after the turn settles", as
   expect(requestStates(requests)).toEqual(["idle", "working", "idle", "working"]);
 });
 
+test("Pi reports each window to its own pane when windows share one loaded module", async () => {
+  const requests = await startRecordingServer("pi-shared-host");
+  // A shared extension host loads the module once for several terminal windows
+  // and scopes process.env to the calling window, so the pane must be read per call.
+  process.env.HERDR_PANE_ID = "test:loader";
+  const { default: install } = await importFresh("./pi/herdr-agent-state.ts");
+  const windows = ["1", "2"].map((name) => ({
+    paneId: `test:p${name}`,
+    sessionPath: `/tmp/pi-window-${name}.jsonl`,
+    ...createExtensionHarness(),
+  }));
+  const [first, second] = windows;
+  const inWindow = <T,>(window: (typeof windows)[number], call: () => T): T => {
+    process.env.HERDR_PANE_ID = window.paneId;
+    return call();
+  };
+  const context = (window: (typeof windows)[number]) => ({
+    ...piContext(() => true),
+    sessionManager: {
+      getSessionFile: () => window.sessionPath,
+      getSessionId: () => undefined,
+    },
+  });
+
+  for (const window of windows) {
+    inWindow(window, () => install(window.pi));
+  }
+  await inWindow(first, () =>
+    first.handlers.get("session_start")?.({ reason: "startup" }, context(first)),
+  );
+  await waitFor(() => requests.length === 2);
+  await inWindow(second, () =>
+    second.handlers.get("session_start")?.({ reason: "startup" }, context(second)),
+  );
+  await waitFor(() => requests.length === 4);
+  // Neither event refreshes the session reference, so each must keep its own window's.
+  inWindow(first, () =>
+    first.eventHandlers.get("herdr:blocked")?.({ active: true, label: "approve" }, context(first)),
+  );
+  await waitFor(() => requests.length === 5);
+  inWindow(second, () =>
+    second.eventHandlers.get("herdr:busy")?.({ active: true, label: "subagents" }, context(second)),
+  );
+  await waitFor(() => requests.length === 6);
+
+  expect(requests.map(requestTarget)).toEqual([
+    ["pane.report_agent_session", "test:p1", "/tmp/pi-window-1.jsonl", undefined],
+    ["pane.report_agent", "test:p1", "/tmp/pi-window-1.jsonl", "idle"],
+    ["pane.report_agent_session", "test:p2", "/tmp/pi-window-2.jsonl", undefined],
+    ["pane.report_agent", "test:p2", "/tmp/pi-window-2.jsonl", "idle"],
+    ["pane.report_agent", "test:p1", "/tmp/pi-window-1.jsonl", "blocked"],
+    ["pane.report_agent", "test:p2", "/tmp/pi-window-2.jsonl", "working"],
+  ]);
+});
+
+test("Pi stays silent when the Herdr pane environment is missing", async () => {
+  const requests = await startRecordingServer("pi-no-pane");
+  delete process.env.HERDR_PANE_ID;
+  const { handlers, pi } = createExtensionHarness();
+  const { default: install } = await importFresh("./pi/herdr-agent-state.ts");
+  install(pi);
+
+  await handlers.get("session_start")?.({ reason: "startup" }, piContext(() => false));
+  handlers.get("agent_start")?.({}, piContext(() => false));
+  await Bun.sleep(25);
+
+  expect(requests).toEqual([]);
+});
+
 test("Pi reports the session replacement source", async () => {
   const requests = await startRecordingServer("pi-session-source");
   const { handlers, pi } = createExtensionHarness();
@@ -726,6 +795,14 @@ function requestState(request: unknown): unknown {
     return undefined;
   }
   return request.params.state;
+}
+
+function requestTarget(request: unknown): unknown[] {
+  if (!isRecord(request) || !isRecord(request.params)) {
+    return [];
+  }
+  const { pane_id, agent_session_path, state } = request.params;
+  return [request.method, pane_id, agent_session_path, state];
 }
 
 function requestSessionPath(request: unknown): unknown {
