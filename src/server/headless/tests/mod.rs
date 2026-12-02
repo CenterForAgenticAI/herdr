@@ -8041,6 +8041,110 @@ fn api_resume_argv_is_ignored_when_its_session_report_is_refused() {
     );
 }
 
+#[test]
+fn api_report_agent_without_session_ref_does_not_overwrite_anchored_pi_state_or_resume() {
+    use crate::agent_resume::AgentSessionRef;
+    use crate::detect::{Agent, AgentState};
+    use api::schema::{
+        Method, PaneAgentState, PaneReportAgentParams, PaneReportAgentSessionParams,
+    };
+
+    let (writer, _control_rx, _render_rx) = test_client_writer();
+    let (mut server, pane_id) = completion_guard_server(writer);
+    let public_pane_id = server.app.public_pane_id(0, pane_id).unwrap();
+    let terminal_id = server.app.state.workspaces[0].tabs[0].panes[&pane_id]
+        .attached_terminal_id
+        .clone();
+    server.handle_internal_event_with_forwarding(AppEvent::AgentProcessDetected {
+        pane_id,
+        agent: Agent::Pi,
+        observed_at: Instant::now(),
+    });
+
+    let cwd = std::env::current_dir().unwrap();
+    let root_path = cwd.join("pi-root-session.jsonl").display().to_string();
+    let hijack_path = cwd.join("pi-hijack-session.jsonl").display().to_string();
+
+    completion_guard_api_report(
+        &mut server,
+        Method::PaneReportAgentSession(PaneReportAgentSessionParams {
+            pane_id: public_pane_id.clone(),
+            source: "herdr:pi".into(),
+            agent: "pi".into(),
+            seq: Some(9),
+            agent_session_id: None,
+            agent_session_path: Some(root_path.clone()),
+            session_start_source: Some("startup".into()),
+            resume_argv: None,
+        }),
+    );
+    completion_guard_api_report(
+        &mut server,
+        Method::PaneReportAgent(PaneReportAgentParams {
+            pane_id: public_pane_id.clone(),
+            source: "herdr:pi".into(),
+            agent: "pi".into(),
+            state: PaneAgentState::Working,
+            message: None,
+            seq: Some(10),
+            agent_session_id: None,
+            agent_session_path: Some(root_path.clone()),
+            resume_argv: Some(vec!["pi".into(), "--session".into(), root_path.clone()]),
+        }),
+    );
+
+    // Sessionless report with higher seq and resume_argv must be ignored completely.
+    completion_guard_api_report(
+        &mut server,
+        Method::PaneReportAgent(PaneReportAgentParams {
+            pane_id: public_pane_id.clone(),
+            source: "herdr:pi".into(),
+            agent: "pi".into(),
+            state: PaneAgentState::Idle,
+            message: None,
+            seq: Some(99),
+            agent_session_id: None,
+            agent_session_path: None,
+            resume_argv: Some(vec!["pi".into(), "--session".into(), hijack_path]),
+        }),
+    );
+
+    let terminal = &server.app.state.terminals[&terminal_id];
+    assert_eq!(terminal.state, AgentState::Working);
+    assert_eq!(
+        terminal
+            .hook_authority
+            .as_ref()
+            .and_then(|authority| authority.session_ref.as_ref()),
+        AgentSessionRef::path(root_path.clone()).as_ref()
+    );
+    assert_eq!(
+        terminal.reported_resume().unwrap().argv,
+        vec!["pi", "--session", root_path.as_str()]
+    );
+    assert!(terminal.hook_report_is_newer("herdr:pi", Some(11)));
+
+    // Subsequent legitimate report with seq=11 and anchored session_ref still applies.
+    completion_guard_api_report(
+        &mut server,
+        Method::PaneReportAgent(PaneReportAgentParams {
+            pane_id: public_pane_id,
+            source: "herdr:pi".into(),
+            agent: "pi".into(),
+            state: PaneAgentState::Idle,
+            message: None,
+            seq: Some(11),
+            agent_session_id: None,
+            agent_session_path: Some(root_path),
+            resume_argv: None,
+        }),
+    );
+    assert_eq!(
+        server.app.state.terminals[&terminal_id].state,
+        AgentState::Idle
+    );
+}
+
 fn completion_guard_notifications(
     server: &mut HeadlessServer,
     receiver: &std::sync::mpsc::Receiver<Vec<u8>>,
@@ -8305,6 +8409,12 @@ fn stale_api_agent_report_does_not_forward_done_sound() {
             Some(crate::detect::Agent::Pi),
             crate::detect::AgentState::Idle,
         );
+    let session_path = std::env::current_dir()
+        .unwrap()
+        .join("headless-pi-session.jsonl")
+        .display()
+        .to_string();
+    let session_ref = crate::agent_resume::AgentSessionRef::path(session_path.clone()).unwrap();
     server
         .app
         .state
@@ -8314,14 +8424,7 @@ fn stale_api_agent_report_does_not_forward_done_sound() {
         .set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
             source: "herdr:pi".into(),
             agent: "pi".into(),
-            session_ref: crate::agent_resume::AgentSessionRef::path(
-                std::env::current_dir()
-                    .unwrap()
-                    .join("headless-pi-session.jsonl")
-                    .display()
-                    .to_string(),
-            )
-            .unwrap(),
+            session_ref: session_ref.clone(),
         });
     server
         .app
@@ -8329,11 +8432,12 @@ fn stale_api_agent_report_does_not_forward_done_sound() {
         .terminals
         .get_mut(&terminal_id)
         .unwrap()
-        .set_hook_authority(
+        .set_hook_authority_with_session_ref(
             "herdr:pi".into(),
             "pi".into(),
             crate::detect::AgentState::Working,
             None,
+            Some(session_ref),
             Some(20),
         );
     server.app.state.active = Some(1);
@@ -8366,7 +8470,7 @@ fn stale_api_agent_report_does_not_forward_done_sound() {
                 message: None,
                 seq: Some(19),
                 agent_session_id: None,
-                agent_session_path: None,
+                agent_session_path: Some(session_path),
                 resume_argv: None,
             }),
         },
