@@ -1585,8 +1585,15 @@ impl App {
             message: params.message,
             seq: params.seq,
         });
-        let applied =
-            report_is_newer && self.session_report_applied(ws_idx, pane_id, session_ref.as_ref());
+        let applied = report_is_newer
+            && self.session_report_applied(
+                ws_idx,
+                pane_id,
+                &params.source,
+                &agent_label,
+                session_ref.as_ref(),
+                false,
+            );
         self.report_agent_resume(
             id,
             ws_idx,
@@ -1631,8 +1638,15 @@ impl App {
                 params.session_start_source,
             ),
         });
-        let applied =
-            report_is_newer && self.session_report_applied(ws_idx, pane_id, session_ref.as_ref());
+        let applied = report_is_newer
+            && self.session_report_applied(
+                ws_idx,
+                pane_id,
+                &params.source,
+                &agent_label,
+                session_ref.as_ref(),
+                true,
+            );
         self.report_agent_resume(
             id,
             ws_idx,
@@ -1650,12 +1664,21 @@ impl App {
         &self,
         ws_idx: usize,
         pane_id: crate::layout::PaneId,
+        source: &str,
+        agent_label: &str,
         session_ref: Option<&crate::agent_resume::AgentSessionRef>,
+        require_session_ref: bool,
     ) -> bool {
-        session_ref.is_none_or(|session_ref| {
-            self.pane_terminal(ws_idx, pane_id)
-                .is_some_and(|terminal| terminal.session_ref_is_current(session_ref))
-        })
+        match session_ref {
+            Some(session_ref) => self
+                .pane_terminal(ws_idx, pane_id)
+                .is_some_and(|terminal| terminal.session_ref_is_current(session_ref)),
+            None => self.pane_terminal(ws_idx, pane_id).is_some_and(|terminal| {
+                !terminal.can_record_reported_resume(source, agent_label)
+                    || (!require_session_ref
+                        && !crate::detect::full_lifecycle_hook_authority(source, agent_label))
+            }),
+        }
     }
 
     fn pane_terminal(
