@@ -342,15 +342,15 @@ command = ["sh", "-c", {command:?}]
             .is_ok_and(|status| status.success())
     }
 
-    fn wait_until(mut condition: impl FnMut() -> bool, what: &str) {
+    async fn wait_until(mut condition: impl FnMut() -> bool, what: &str) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !condition() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
-    fn region_pid(app: &App, region_id: &str) -> u32 {
+    async fn region_pid(app: &App, region_id: &str) -> u32 {
         let region = app.state.regions.get_by_id(region_id).expect("region");
         let runtime = app
             .terminal_runtimes
@@ -363,7 +363,8 @@ command = ["sh", "-c", {command:?}]
                 pid.is_some()
             },
             "region child pid",
-        );
+        )
+        .await;
         pid.expect("pid")
     }
 
@@ -482,7 +483,8 @@ command = ["sh", "-c", "sleep 30"]
                 text.lines().count() >= 5
             },
             "region env capture",
-        );
+        )
+        .await;
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], BOARD_PLUGIN);
         assert_eq!(lines[1], "1");
@@ -838,7 +840,7 @@ command = ["sh", "-c", "sleep 30"]
         let mut app = test_app();
         let root = link_board(&mut app);
         let region = open_board(&mut app, open_params(BOARD_PLUGIN, "board"));
-        let pid = region_pid(&app, &region.region_id);
+        let pid = region_pid(&app, &region.region_id).await;
         let terminal_count = app.terminal_runtimes.len();
 
         let closed = request(&mut app, Method::RegionClose(target(&region.region_id)));
@@ -848,7 +850,7 @@ command = ["sh", "-c", "sleep 30"]
         assert_eq!(region_id, region.region_id);
         assert_eq!(reason, RegionCloseReason::Requested);
         assert_eq!(app.terminal_runtimes.len(), terminal_count - 1);
-        wait_until(|| !process_alive(pid), "region process to exit");
+        wait_until(|| !process_alive(pid), "region process to exit").await;
 
         let again = request(&mut app, Method::RegionClose(target(&region.region_id)));
         assert_eq!(error_code(&again), "region_not_found");
@@ -862,7 +864,7 @@ command = ["sh", "-c", "sleep 30"]
         let mut app = test_app_with_hub(hub.clone());
         let root = link_board(&mut app);
         let region = open_board(&mut app, open_params(BOARD_PLUGIN, "board"));
-        let pid = region_pid(&app, &region.region_id);
+        let pid = region_pid(&app, &region.region_id).await;
 
         request(
             &mut app,
@@ -872,7 +874,7 @@ command = ["sh", "-c", "sleep 30"]
         );
 
         assert!(app.state.regions.is_empty());
-        wait_until(|| !process_alive(pid), "region process to exit");
+        wait_until(|| !process_alive(pid), "region process to exit").await;
         let reasons: Vec<RegionCloseReason> = hub
             .events_after(0)
             .into_iter()
@@ -891,7 +893,7 @@ command = ["sh", "-c", "sleep 30"]
         let mut app = test_app_with_hub(hub.clone());
         let root = link_board(&mut app);
         let region = open_board(&mut app, open_params(BOARD_PLUGIN, "board"));
-        let pid = region_pid(&app, &region.region_id);
+        let pid = region_pid(&app, &region.region_id).await;
 
         request(
             &mut app,
@@ -901,7 +903,7 @@ command = ["sh", "-c", "sleep 30"]
         );
 
         assert!(app.state.regions.is_empty());
-        wait_until(|| !process_alive(pid), "region process to exit");
+        wait_until(|| !process_alive(pid), "region process to exit").await;
         let reasons: Vec<RegionCloseReason> = hub
             .events_after(0)
             .into_iter()
